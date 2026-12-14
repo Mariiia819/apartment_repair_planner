@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "735440769846",
+    "project_id": "apartment-repair-planner",
+    "storage_bucket": "apartment-repair-planner.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:735440769846:android:b8f63f3e907be7c6181997",
+        "android_client_info": {
+          "package_name": "com.example.apartment_repair_planner"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAVfS_XNEvEbyR-sgHjlqqCigsKTB1tVBk"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

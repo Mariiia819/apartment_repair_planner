@@ -1,0 +1,72 @@
+rules_version = '2';
+
+// Правила Cloud Firestore для Apartment Repair Planner (ЛР6).
+// Кожен користувач бачить і змінює лише власні дані: users/{uid}/...
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isOwner(uid) {
+      return request.auth != null && request.auth.uid == uid;
+    }
+
+    function isNonEmptyString(value, maxLen) {
+      return value is string && value.size() > 0 && value.size() <= maxLen;
+    }
+
+    function isNonNegativeNumber(value) {
+      return value is number && value >= 0;
+    }
+
+    // Профіль користувача
+    match /users/{uid} {
+      allow read: if isOwner(uid);
+      allow create, update: if isOwner(uid)
+        && request.resource.data.keys().hasOnly(
+             ['name', 'email', 'photoUrl', 'createdAt', 'updatedAt'])
+        // email у профілі має збігатися з email акаунта
+        && (!('email' in request.resource.data)
+            || request.resource.data.email == request.auth.token.email);
+      allow delete: if false;
+
+      // Етапи ремонту
+      match /stages/{stageId} {
+        allow read, delete: if isOwner(uid);
+        allow create, update: if isOwner(uid)
+          && isNonEmptyString(request.resource.data.name, 100)
+          && request.resource.data.status in ['planned', 'inProgress', 'done']
+          && request.resource.data.progress is int
+          && request.resource.data.progress >= 0
+          && request.resource.data.progress <= 100
+          && request.resource.data.description is string
+          && request.resource.data.photoUrls is list
+          && request.resource.data.photoUrls.size() <= 30;
+      }
+
+      // Кошторис
+      match /estimate/{itemId} {
+        allow read, delete: if isOwner(uid);
+        allow create, update: if isOwner(uid)
+          && isNonEmptyString(request.resource.data.category, 100)
+          && isNonNegativeNumber(request.resource.data.planned)
+          && isNonNegativeNumber(request.resource.data.actual);
+      }
+
+      // Матеріали
+      match /materials/{materialId} {
+        allow read, delete: if isOwner(uid);
+        allow create, update: if isOwner(uid)
+          && isNonEmptyString(request.resource.data.name, 100)
+          && request.resource.data.unit is string
+          && request.resource.data.quantity is number
+          && request.resource.data.quantity > 0
+          && isNonNegativeNumber(request.resource.data.price)
+          && request.resource.data.isBought is bool;
+      }
+    }
+
+    // Усе інше заборонено
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

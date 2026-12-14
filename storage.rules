@@ -1,0 +1,31 @@
+rules_version = '2';
+
+// Правила Firebase Storage для Apartment Repair Planner (ЛР6).
+// Файли лежать у users/{uid}/... — доступ має лише власник.
+// Завантажувати можна тільки зображення до 5 МБ.
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    function isOwner(uid) {
+      return request.auth != null && request.auth.uid == uid;
+    }
+
+    function isImageUnder5Mb() {
+      return request.resource.size < 5 * 1024 * 1024
+        && request.resource.contentType.matches('image/.*');
+    }
+
+    // Фото профілю: users/{uid}/avatar/{file}
+    // Фото етапів:  users/{uid}/stages/{stageId}/{file}
+    match /users/{uid}/{allPaths=**} {
+      allow read: if isOwner(uid);
+      allow create, update: if isOwner(uid) && isImageUnder5Mb();
+      allow delete: if isOwner(uid);
+    }
+
+    // Усе інше заборонено
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

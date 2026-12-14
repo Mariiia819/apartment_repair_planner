@@ -1,14 +1,19 @@
+import 'package:firebase_crashlytics/firebase_crashlytics.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import '../core/theme/app_colors.dart';
-import '../core/widgets/app_text_field.dart';
-import '../core/widgets/app_button.dart';
-import '../core/widgets/sidebar_nav_item.dart';
-import 'auth_screen.dart';
-import 'dashboard_screen.dart';
+import 'package:provider/provider.dart';
+import 'package:sentry_flutter/sentry_flutter.dart';
 
-/// Екран профілю користувача з бічною навігацією (як у Dashboard).
-/// Ім'я та email хардкодні, зміна пароля — лише демонстраційна,
-/// без реального збереження чи бекенду.
+import '../core/image_picking.dart';
+import '../core/theme/app_colors.dart';
+import '../core/validators.dart';
+import '../core/widgets/app_button.dart';
+import '../core/widgets/app_text_field.dart';
+import '../core/widgets/common.dart';
+import '../providers/profile_provider.dart';
+
+/// Розділ "Профіль": особисті дані, фото та зміна пароля.
+/// Дані та стан завантаження беруться з ProfileProvider (ЛР5, завдання 3.2).
 class ProfileScreen extends StatefulWidget {
   const ProfileScreen({super.key});
 
@@ -17,313 +22,236 @@ class ProfileScreen extends StatefulWidget {
 }
 
 class _ProfileScreenState extends State<ProfileScreen> {
-  static const String _userName = 'Мищатин Марія';
-  static const String _userEmail = 'mariia.myshchatyn@gmail.com';
-  static const String _userInitials = 'ММ';
+  // Готові аватарки з HTTPS-посиланнями (крім них можна завантажити своє фото)
+  static const List<String> _avatarUrls = [
+    'https://i.pravatar.cc/150?img=5',
+    'https://i.pravatar.cc/150?img=9',
+    'https://i.pravatar.cc/150?img=12',
+    'https://i.pravatar.cc/150?img=32',
+    'https://i.pravatar.cc/150?img=47',
+    'https://i.pravatar.cc/150?img=53',
+  ];
 
-  final _nameController = TextEditingController(text: _userName);
-  final _emailController = TextEditingController(text: _userEmail);
+  final _profileFormKey = GlobalKey<FormState>();
+  final _passwordFormKey = GlobalKey<FormState>();
+
+  final _nameController = TextEditingController();
   final _oldPasswordController = TextEditingController();
   final _newPasswordController = TextEditingController();
+  final _confirmPasswordController = TextEditingController();
+
+  @override
+  void initState() {
+    super.initState();
+    // Завантажуємо поточне ім'я з провайдера у поле форми.
+    _nameController.text = context.read<ProfileProvider>().name;
+  }
 
   @override
   void dispose() {
     _nameController.dispose();
-    _emailController.dispose();
     _oldPasswordController.dispose();
     _newPasswordController.dispose();
+    _confirmPasswordController.dispose();
     super.dispose();
   }
 
-  void _saveProfile() {
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('Профіль оновлено'),
-        backgroundColor: AppColors.ink,
-      ),
+  Future<void> _saveProfile() async {
+    if (!_profileFormKey.currentState!.validate()) return;
+    final profile = context.read<ProfileProvider>();
+    final ok = await profile.updateName(_nameController.text.trim());
+    if (!mounted) return;
+    showAppMessage(
+      context,
+      ok ? 'Профіль оновлено' : profile.errorMessage ?? 'Помилка',
+      isError: !ok,
     );
   }
 
-  void _changePassword() {
-    if (_newPasswordController.text.trim().length < 5) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Новий пароль має містити щонайменше 5 символів'),
-          backgroundColor: AppColors.red,
-        ),
-      );
-      return;
+  Future<void> _changePassword() async {
+    if (!_passwordFormKey.currentState!.validate()) return;
+    final profile = context.read<ProfileProvider>();
+    final ok = await profile.changePassword(
+      currentPassword: _oldPasswordController.text,
+      newPassword: _newPasswordController.text,
+    );
+    if (!mounted) return;
+    if (ok) {
+      showAppMessage(context, 'Пароль змінено');
+      _passwordFormKey.currentState!.reset();
+      _oldPasswordController.clear();
+      _newPasswordController.clear();
+      _confirmPasswordController.clear();
+    } else {
+      showAppMessage(context, profile.errorMessage ?? 'Помилка', isError: true);
     }
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('Пароль змінено'),
-        backgroundColor: AppColors.teal,
-      ),
-    );
-    _oldPasswordController.clear();
-    _newPasswordController.clear();
   }
 
-  void _goToDashboard() {
-    Navigator.pushReplacement(
-      context,
-      MaterialPageRoute(builder: (_) => const DashboardScreen()),
-    );
-  }
+  /// Значення, яке повертає діалог, коли користувач хоче своє фото.
+  static const _uploadOwn = '__upload__';
 
-  void _showDemoSnackBar(String section) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text('Розділ "$section" (демо)'),
-        backgroundColor: AppColors.ink,
-      ),
-    );
-  }
-
-  void _logout() {
-    Navigator.pushAndRemoveUntil(
-      context,
-      MaterialPageRoute(builder: (_) => const AuthScreen()),
-      (route) => false,
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: AppColors.paper,
-      body: SafeArea(
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
+  /// Вибір фото профілю: власне фото з пристрою (Supabase Storage, ЛР6)
+  /// або одне з готових зображень.
+  Future<void> _changePhoto() async {
+    final selected = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        backgroundColor: AppColors.card,
+        title: const Text('Оберіть фото'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            _ProfileSidebar(
-              userName: _userName,
-              userEmail: _userEmail,
-              userInitials: _userInitials,
-              onHomeTap: _goToDashboard,
-              onNavTap: _showDemoSnackBar,
-              onLogout: _logout,
+            OutlinedButton.icon(
+              onPressed: () => Navigator.pop(dialogContext, _uploadOwn),
+              icon: const Icon(Icons.upload_outlined),
+              label: const Text('Завантажити з пристрою'),
             ),
-            Expanded(
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.all(28),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text(
-                      'Профіль',
-                      style: TextStyle(
-                        fontSize: 24,
-                        fontWeight: FontWeight.bold,
-                        color: AppColors.ink,
-                      ),
+            const SizedBox(height: 16),
+            const Text(
+              'або оберіть готове:',
+              style: TextStyle(fontSize: 13, color: AppColors.muted),
+            ),
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 12,
+              runSpacing: 12,
+              children: [
+                for (final url in _avatarUrls)
+                  GestureDetector(
+                    onTap: () => Navigator.pop(dialogContext, url),
+                    child: CircleAvatar(
+                      radius: 30,
+                      backgroundColor: AppColors.line,
+                      backgroundImage: NetworkImage(url),
                     ),
-                    const SizedBox(height: 4),
-                    const Text(
-                      'Особисті дані та безпека',
-                      style: TextStyle(fontSize: 13.5, color: AppColors.muted),
-                    ),
-                    const SizedBox(height: 22),
-
-                    LayoutBuilder(
-                      builder: (context, constraints) {
-                        final isWide = constraints.maxWidth > 700;
-                        final personalCard = _PersonalDataCard(
-                          initials: _userInitials,
-                          nameController: _nameController,
-                          emailController: _emailController,
-                          onSave: _saveProfile,
-                        );
-                        final passwordCard = _PasswordCard(
-                          oldPasswordController: _oldPasswordController,
-                          newPasswordController: _newPasswordController,
-                          onSubmit: _changePassword,
-                        );
-                        if (isWide) {
-                          return Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Expanded(flex: 2, child: personalCard),
-                              const SizedBox(width: 16),
-                              Expanded(flex: 1, child: passwordCard),
-                            ],
-                          );
-                        }
-                        return Column(
-                          children: [
-                            personalCard,
-                            const SizedBox(height: 16),
-                            passwordCard,
-                          ],
-                        );
-                      },
-                    ),
-                  ],
-                ),
-              ),
+                  ),
+              ],
             ),
           ],
         ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('Скасувати'),
+          ),
+        ],
       ),
     );
+    if (selected == null || !mounted) return;
+
+    final profile = context.read<ProfileProvider>();
+    final bool ok;
+    if (selected == _uploadOwn) {
+      final picked = await pickImage(context);
+      if (picked == null || !mounted) return;
+      ok = await profile.uploadPhoto(
+        bytes: picked.bytes,
+        fileName: picked.name,
+      );
+    } else {
+      ok = await profile.updatePhoto(selected);
+    }
+    if (!mounted) return;
+    showAppMessage(
+      context,
+      ok ? 'Фото оновлено' : profile.errorMessage ?? 'Помилка',
+      isError: !ok,
+    );
   }
-}
 
-/// Бічна панель для екрана профілю (копія з Dashboard, із пунктом
-/// "Профіль" активним, а "Головна" веде назад на DashboardScreen).
-class _ProfileSidebar extends StatelessWidget {
-  final String userName;
-  final String userEmail;
-  final String userInitials;
-  final VoidCallback onHomeTap;
-  final void Function(String section) onNavTap;
-  final VoidCallback onLogout;
-
-  const _ProfileSidebar({
-    required this.userName,
-    required this.userEmail,
-    required this.userInitials,
-    required this.onHomeTap,
-    required this.onNavTap,
-    required this.onLogout,
-  });
+  /// Тестова нефатальна помилка для перевірки Crashlytics / Sentry (ЛР4).
+  Future<void> _sendTestError() async {
+    try {
+      throw Exception('Тестова помилка з екрана профілю');
+    } catch (error, stackTrace) {
+      if (kIsWeb) {
+        await Sentry.captureException(error, stackTrace: stackTrace);
+      } else {
+        await FirebaseCrashlytics.instance.recordError(
+          error,
+          stackTrace,
+          reason: 'Перевірка інтеграції Crashlytics',
+          fatal: false,
+        );
+      }
+    }
+    if (mounted) {
+      showAppMessage(
+        context,
+        kIsWeb
+            ? 'Тестову помилку надіслано в Sentry'
+            : 'Тестову помилку надіслано в Crashlytics',
+      );
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      width: 248,
-      color: AppColors.ink,
-      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 24),
+    final profile = context.watch<ProfileProvider>();
+
+    return SingleChildScrollView(
+      padding: const EdgeInsets.all(28),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // --- Лоґо ---
-          Row(
-            children: [
-              Transform.rotate(
-                angle: 0.78,
-                child: Container(
-                  width: 16,
-                  height: 16,
-                  decoration: BoxDecoration(
-                    color: AppColors.accent,
-                    borderRadius: BorderRadius.circular(3),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 10),
-              const Text(
-                'Кресля',
-                style: TextStyle(
-                  color: Colors.white,
-                  fontSize: 19,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-            ],
+          const PageHeader(
+            title: 'Профіль',
+            subtitle: 'Особисті дані та безпека',
           ),
-          const SizedBox(height: 28),
-
-          // --- Пункти меню ---
-          SidebarNavItem(
-            icon: Icons.home_rounded,
-            label: 'Головна',
-            isActive: false,
-            onTap: onHomeTap,
+          const SizedBox(height: 22),
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final personalCard = _PersonalDataCard(
+                formKey: _profileFormKey,
+                initials: profile.initials,
+                photoUrl: profile.photoUrl,
+                email: profile.email,
+                nameController: _nameController,
+                isSaving: profile.isSavingName,
+                isUpdatingPhoto: profile.isUpdatingPhoto,
+                onSave: _saveProfile,
+                onChangePhoto: _changePhoto,
+              );
+              final passwordCard = _PasswordCard(
+                formKey: _passwordFormKey,
+                oldPasswordController: _oldPasswordController,
+                newPasswordController: _newPasswordController,
+                confirmPasswordController: _confirmPasswordController,
+                isLoading: profile.isChangingPassword,
+                onSubmit: _changePassword,
+              );
+              if (constraints.maxWidth > 700) {
+                return Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(flex: 2, child: personalCard),
+                    const SizedBox(width: 16),
+                    Expanded(flex: 1, child: passwordCard),
+                  ],
+                );
+              }
+              return Column(
+                children: [
+                  personalCard,
+                  const SizedBox(height: 16),
+                  passwordCard,
+                ],
+              );
+            },
           ),
-          SidebarNavItem(
-            icon: Icons.checklist_rounded,
-            label: 'Етапи ремонту',
-            isActive: false,
-            onTap: () => onNavTap('Етапи ремонту'),
-          ),
-          SidebarNavItem(
-            icon: Icons.attach_money_rounded,
-            label: 'Кошторис',
-            isActive: false,
-            onTap: () => onNavTap('Кошторис'),
-          ),
-          SidebarNavItem(
-            icon: Icons.grid_view_rounded,
-            label: 'Матеріали',
-            isActive: false,
-            onTap: () => onNavTap('Матеріали'),
-          ),
-          SidebarNavItem(
-            icon: Icons.person_outline_rounded,
-            label: 'Профіль',
-            isActive: true,
-            onTap: () {},
-          ),
-
-          const Spacer(),
-
-          // --- Міні-картка профілю ---
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 8),
-            child: Row(
-              children: [
-                CircleAvatar(
-                  radius: 18,
-                  backgroundColor: AppColors.accent,
-                  child: Text(
-                    userInitials,
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontWeight: FontWeight.bold,
-                      fontSize: 13,
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        userName,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      Text(
-                        userEmail,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          color: Color(0xFFA9A297),
-                          fontSize: 11,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
+          const SizedBox(height: 22),
+          // Кнопка для перевірки Crashlytics (ЛР4)
+          TextButton.icon(
+            onPressed: _sendTestError,
+            icon: const Icon(
+              Icons.bug_report_outlined,
+              color: AppColors.muted,
+              size: 18,
             ),
-          ),
-          const SizedBox(height: 10),
-
-          // --- Вийти ---
-          SizedBox(
-            width: double.infinity,
-            child: OutlinedButton(
-              onPressed: onLogout,
-              style: OutlinedButton.styleFrom(
-                foregroundColor: Colors.white,
-                side: const BorderSide(color: Color(0x33FFFFFF)),
-                padding: const EdgeInsets.symmetric(vertical: 12),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(8),
-                ),
-              ),
-              child: const Text(
-                'Вийти',
-                style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5),
-              ),
+            label: const Text(
+              'Надіслати тестову помилку',
+              style: TextStyle(color: AppColors.muted, fontSize: 13),
             ),
           ),
         ],
@@ -334,85 +262,104 @@ class _ProfileSidebar extends StatelessWidget {
 
 /// Картка "Особисті дані": аватар, зміна фото, ім'я, email, збереження.
 class _PersonalDataCard extends StatelessWidget {
+  final GlobalKey<FormState> formKey;
   final String initials;
+  final String? photoUrl;
+  final String email;
   final TextEditingController nameController;
-  final TextEditingController emailController;
+  final bool isSaving;
+  final bool isUpdatingPhoto;
   final VoidCallback onSave;
+  final VoidCallback onChangePhoto;
 
   const _PersonalDataCard({
+    required this.formKey,
     required this.initials,
+    required this.photoUrl,
+    required this.email,
     required this.nameController,
-    required this.emailController,
+    required this.isSaving,
+    required this.isUpdatingPhoto,
     required this.onSave,
+    required this.onChangePhoto,
   });
 
   @override
   Widget build(BuildContext context) {
-    return Container(
+    return OutlinedCard(
       padding: const EdgeInsets.all(24),
-      decoration: BoxDecoration(
-        color: AppColors.card,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: AppColors.ink, width: 1.5),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              CircleAvatar(
-                radius: 24,
-                backgroundColor: AppColors.accent,
-                child: Text(
-                  initials,
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontWeight: FontWeight.bold,
-                    fontSize: 15,
-                  ),
+      child: Form(
+        key: formKey,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                CircleAvatar(
+                  radius: 24,
+                  backgroundColor: AppColors.accent,
+                  backgroundImage: photoUrl != null
+                      ? NetworkImage(
+                          photoUrl!,
+                          webHtmlElementStrategy: WebHtmlElementStrategy.fallback,
+                        )
+                      : null,
+                  child: photoUrl == null
+                      ? Text(
+                          initials,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontWeight: FontWeight.bold,
+                            fontSize: 15,
+                          ),
+                        )
+                      : null,
                 ),
-              ),
-              const SizedBox(width: 14),
-              OutlinedButton(
-                onPressed: () {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(
-                      content: Text('Вибір фото (демо, без реалізації)'),
-                      backgroundColor: AppColors.ink,
+                const SizedBox(width: 14),
+                OutlinedButton(
+                  onPressed: isUpdatingPhoto ? null : onChangePhoto,
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: AppColors.ink,
+                    side: const BorderSide(color: AppColors.line),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 10,
                     ),
-                  );
-                },
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: AppColors.ink,
-                  side: const BorderSide(color: AppColors.line),
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(7),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(7),
+                    ),
+                  ),
+                  child: Text(
+                    isUpdatingPhoto ? 'оновлення...' : 'змінити фото',
+                    style: const TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
                 ),
-                child: const Text(
-                  'змінити фото',
-                  style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 22),
-          AppTextField(label: "Ім'я", controller: nameController),
-          const SizedBox(height: 16),
-          AppTextField(
-            label: 'Email',
-            controller: emailController,
-            keyboardType: TextInputType.emailAddress,
-          ),
-          const SizedBox(height: 18),
-          AppButton(
-            label: 'Зберегти зміни',
-            fullWidth: false,
-            onPressed: onSave,
-          ),
-        ],
+              ],
+            ),
+            const SizedBox(height: 22),
+            AppTextField(
+              label: "Ім'я",
+              controller: nameController,
+              validator: Validators.name,
+            ),
+            const SizedBox(height: 16),
+            AppTextField(
+              label: 'Email',
+              initialValue: email,
+              keyboardType: TextInputType.emailAddress,
+              readOnly: true,
+            ),
+            const SizedBox(height: 18),
+            AppButton(
+              label: isSaving ? 'Збереження...' : 'Зберегти зміни',
+              fullWidth: false,
+              onPressed: isSaving ? null : onSave,
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -420,56 +367,74 @@ class _PersonalDataCard extends StatelessWidget {
 
 /// Картка "Зміна пароля": поточний/новий пароль та кнопка оновлення.
 class _PasswordCard extends StatelessWidget {
+  final GlobalKey<FormState> formKey;
   final TextEditingController oldPasswordController;
   final TextEditingController newPasswordController;
+  final TextEditingController confirmPasswordController;
+  final bool isLoading;
   final VoidCallback onSubmit;
 
   const _PasswordCard({
+    required this.formKey,
     required this.oldPasswordController,
     required this.newPasswordController,
+    required this.confirmPasswordController,
+    required this.isLoading,
     required this.onSubmit,
   });
 
   @override
   Widget build(BuildContext context) {
-    return Container(
+    return OutlinedCard(
       padding: const EdgeInsets.all(24),
-      decoration: BoxDecoration(
-        color: AppColors.card,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: AppColors.ink, width: 1.5),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Text(
-            'Зміна пароля',
-            style: TextStyle(
-              fontSize: 15,
-              fontWeight: FontWeight.w600,
-              color: AppColors.ink,
+      child: Form(
+        key: formKey,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Зміна пароля',
+              style: TextStyle(
+                fontSize: 15,
+                fontWeight: FontWeight.w600,
+                color: AppColors.ink,
+              ),
             ),
-          ),
-          const SizedBox(height: 16),
-          AppTextField(
-            label: 'Поточний пароль',
-            controller: oldPasswordController,
-            obscureText: true,
-          ),
-          const SizedBox(height: 14),
-          AppTextField(
-            label: 'Новий пароль',
-            controller: newPasswordController,
-            obscureText: true,
-          ),
-          const SizedBox(height: 18),
-          AppButton(
-            label: 'Оновити пароль',
-            style: AppButtonStyle.ghost,
-            fullWidth: false,
-            onPressed: onSubmit,
-          ),
-        ],
+            const SizedBox(height: 16),
+            AppTextField(
+              label: 'Поточний пароль',
+              controller: oldPasswordController,
+              obscureText: true,
+              validator: Validators.required,
+            ),
+            const SizedBox(height: 14),
+            AppTextField(
+              label: 'Новий пароль',
+              controller: newPasswordController,
+              obscureText: true,
+              validator: Validators.password,
+            ),
+            const SizedBox(height: 14),
+            AppTextField(
+              label: 'Повторіть новий пароль',
+              controller: confirmPasswordController,
+              obscureText: true,
+              validator: (value) {
+                if (value != newPasswordController.text) {
+                  return 'Паролі не співпадають';
+                }
+                return null;
+              },
+            ),
+            const SizedBox(height: 18),
+            AppButton(
+              label: isLoading ? 'Зачекайте...' : 'Оновити пароль',
+              style: AppButtonStyle.ghost,
+              fullWidth: false,
+              onPressed: isLoading ? null : onSubmit,
+            ),
+          ],
+        ),
       ),
     );
   }
