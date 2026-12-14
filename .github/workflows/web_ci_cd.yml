@@ -1,0 +1,143 @@
+# CI/CD для Flutter Web (ЛР7):
+#   1) перевірки: flutter analyze + flutter test;
+#   2) збирання web з конфігурацією dev або prod (.env.dev / .env.prod);
+#   3) збереження артефакту build/web;
+#   4) розгортання у Firebase Hosting:
+#        prod -> основний сайт (live channel),
+#        dev  -> preview channel "dev" (окреме посилання).
+#
+# Яке середовище збирається:
+#   push у main            -> prod
+#   push в іншу гілку      -> dev
+#   ручний запуск          -> вибір у полі "environment"
+name: Web CI/CD
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "Конфігурація збірки"
+        type: choice
+        options: [dev, prod]
+        default: dev
+
+env:
+  FLUTTER_VERSION: "3.47.4"
+  FIREBASE_PROJECT_ID: apartment-repair-planner
+
+jobs:
+  test:
+    name: Analyze & test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+
+      - name: Flutter pub get
+        run: flutter pub get
+
+      - name: Static analysis
+        run: flutter analyze
+
+      - name: Unit tests
+        run: flutter test
+
+  build:
+    name: Build web (${{ needs.config.outputs.env }})
+    needs: [test, config]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+
+      - name: Flutter pub get
+        run: flutter pub get
+
+      - name: Build web
+        run: >
+          flutter build web --release
+          --dart-define-from-file=.env.${{ needs.config.outputs.env }}
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-${{ needs.config.outputs.env }}
+          path: build/web
+          retention-days: 14
+
+  # Визначає середовище збірки без дублювання логіки в кожному job.
+  config:
+    name: Select environment
+    runs-on: ubuntu-latest
+    outputs:
+      env: ${{ steps.pick.outputs.env }}
+    steps:
+      - id: pick
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            ENV="${{ inputs.environment }}"
+          elif [ "${{ github.ref }}" = "refs/heads/main" ] && [ "${{ github.event_name }}" = "push" ]; then
+            ENV="prod"
+          else
+            ENV="dev"
+          fi
+          echo "Selected environment: $ENV"
+          echo "env=$ENV" >> "$GITHUB_OUTPUT"
+
+  deploy:
+    name: Deploy to Firebase Hosting (${{ needs.config.outputs.env }})
+    needs: [build, config]
+    # На pull request лише перевіряємо й збираємо, без розгортання.
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    env:
+      HAS_FIREBASE_SECRET: ${{ secrets.FIREBASE_SERVICE_ACCOUNT != '' }}
+    steps:
+      - name: Checkout (firebase.json)
+        uses: actions/checkout@v4
+
+      - name: Download artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: web-${{ needs.config.outputs.env }}
+          path: build/web
+
+      - name: Check Firebase secret
+        if: env.HAS_FIREBASE_SECRET != 'true'
+        run: |
+          echo "::warning::Secret FIREBASE_SERVICE_ACCOUNT не задано — розгортання пропущено."
+
+      - name: Deploy prod (live)
+        if: env.HAS_FIREBASE_SECRET == 'true' && needs.config.outputs.env == 'prod'
+        uses: FirebaseExtended/action-hosting-deploy@v0
+        with:
+          firebaseServiceAccount: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          projectId: ${{ env.FIREBASE_PROJECT_ID }}
+          channelId: live
+
+      - name: Deploy dev (preview channel)
+        if: env.HAS_FIREBASE_SECRET == 'true' && needs.config.outputs.env == 'dev'
+        uses: FirebaseExtended/action-hosting-deploy@v0
+        with:
+          firebaseServiceAccount: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          projectId: ${{ env.FIREBASE_PROJECT_ID }}
+          channelId: dev
+          expires: 30d

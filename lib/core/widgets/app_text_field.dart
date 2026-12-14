@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+
 import '../theme/app_colors.dart';
 
 /// Стилізоване поле введення, що використовується на всіх екранах
@@ -12,16 +13,24 @@ class AppTextField extends StatelessWidget {
   final TextInputType keyboardType;
   final Widget? suffixIcon;
   final String? Function(String?)? validator;
+  final bool readOnly;
+  final int maxLines;
+
+  /// Початковий текст, якщо поле без контролера (наприклад, лише для читання).
+  final String? initialValue;
 
   const AppTextField({
     super.key,
     required this.label,
     this.hint,
     this.controller,
+    this.initialValue,
     this.obscureText = false,
     this.keyboardType = TextInputType.text,
     this.suffixIcon,
     this.validator,
+    this.readOnly = false,
+    this.maxLines = 1,
   });
 
   @override
@@ -40,9 +49,12 @@ class AppTextField extends StatelessWidget {
         const SizedBox(height: 5),
         TextFormField(
           controller: controller,
+          initialValue: controller == null ? initialValue : null,
           obscureText: obscureText,
           keyboardType: keyboardType,
           validator: validator,
+          readOnly: readOnly,
+          maxLines: obscureText ? 1 : maxLines,
           style: const TextStyle(fontSize: 14, color: AppColors.ink),
           decoration: InputDecoration(
             hintText: hint,
@@ -50,8 +62,10 @@ class AppTextField extends StatelessWidget {
             filled: true,
             fillColor: Colors.white,
             suffixIcon: suffixIcon,
-            contentPadding:
-                const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: 12,
+              vertical: 12,
+            ),
             border: OutlineInputBorder(
               borderRadius: BorderRadius.circular(7),
               borderSide: const BorderSide(color: AppColors.line, width: 1.5),
